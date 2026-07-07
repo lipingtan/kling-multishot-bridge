@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.pyo
+.env
+.venv/
+venv/
+browser_data/
+kling_cookies.json
+output/
+*.log
+.DS_Store

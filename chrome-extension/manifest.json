@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "Kling Multi-Shot Bridge",
+  "version": "1.0.0",
+  "description": "Bridge external Python scripts to Kling AI's authenticated API",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://kling.ai/*",
+    "http://localhost:*/*",
+    "ws://localhost:*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://kling.ai/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Kling Bridge"
+  },
+  "icons": {
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}
