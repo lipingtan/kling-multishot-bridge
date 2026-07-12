@@ -103,6 +103,55 @@ async function handleCommand(message) {
     case 'ping':
       return { success: true, data: { status: 'ok', time: Date.now() } };
 
+    case 'capture_start': {
+      const tab = await getKlingTab();
+      if (!tab) {
+        return { success: false, error: 'No kling.ai tab found.' };
+      }
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          files: ['capture.js'],
+        });
+        return { success: true, data: { message: 'Capture mode activated. Now use kling.ai normally.' } };
+      } catch (e) {
+        // Try MAIN world injection
+        try {
+          await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            world: 'MAIN',
+            files: ['capture.js'],
+          });
+          return { success: true, data: { message: 'Capture mode activated (MAIN world).' } };
+        } catch (e2) {
+          return { success: false, error: 'Failed to inject capture: ' + e2.message };
+        }
+      }
+    }
+
+    case 'capture_dump': {
+      const tab = await getKlingTab();
+      if (!tab) {
+        return { success: false, error: 'No kling.ai tab found.' };
+      }
+      try {
+        const results = await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          world: 'MAIN',
+          func: () => {
+            return {
+              active: window.__klingCaptureActive || false,
+              count: window.__klingCaptures ? window.__klingCaptures.length : 0,
+              captures: window.__klingCaptures || [],
+            };
+          },
+        });
+        return { success: true, data: results[0].result };
+      } catch (e) {
+        return { success: false, error: 'Failed to dump captures: ' + e.message };
+      }
+    }
+
     case 'api_call': {
       const tab = await getKlingTab();
       if (!tab) {
