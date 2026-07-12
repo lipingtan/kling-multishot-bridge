@@ -108,18 +108,12 @@ async function handleCommand(message) {
       if (!tab) {
         return { success: false, error: 'No kling.ai tab found. Please open https://kling.ai and log in.' };
       }
-      if (!(await ensureContentScript(tab.id))) {
-        return { success: false, error: 'Content script could not be loaded. Please refresh the kling.ai tab (F5).' };
-      }
 
       try {
-        const response = await chrome.tabs.sendMessage(tab.id, {
-          type: 'EXECUTE_API',
-          payload: message.payload
-        });
-        return response;
+        const result = await executeAPIInMainWorld(tab.id, message.payload);
+        return { success: true, data: result };
       } catch (e) {
-        return { success: false, error: 'Content script error: ' + e.message + '. Try refreshing the kling.ai tab.' };
+        return { success: false, error: 'API call failed: ' + e.message };
       }
     }
 
@@ -173,6 +167,77 @@ async function handleCommand(message) {
 async function getKlingTab() {
   const tabs = await chrome.tabs.query({ url: 'https://kling.ai/*' });
   return tabs.length > 0 ? tabs[0] : null;
+}
+
+// ============================================================
+// Execute API call directly in page's MAIN world (bypasses CSP)
+// ============================================================
+
+async function executeAPIInMainWorld(tabId, payload) {
+  const { method, path, body } = payload;
+
+  const results = await chrome.scripting.executeScript({
+    target: { tabId },
+    world: 'MAIN',
+    func: async (method, path, body) => {
+      // This function runs inside kling.ai's page context
+      // where window.kwpsec and axios interceptors are available
+      return new Promise((resolve) => {
+        var xhr = new XMLHttpRequest();
+        xhr.open(method, path, true);
+        xhr.setRequestHeader('Accept', 'application/json, text/plain, */*');
+        if (method === 'POST' && body) {
+          xhr.setRequestHeader('Content-Type', 'application/json');
+        }
+
+        // Get kwpsec signing data (kww header) — only available in MAIN world
+        if (window.kwpsec && window.kwpsec.getData) {
+          try {
+            var kww = window.kwpsec.getData();
+            if (kww) xhr.setRequestHeader('kww', kww);
+          } catch(e) {
+            console.warn('[Kling Bridge] kwpsec.getData() failed:', e);
+          }
+        }
+
+        try { xhr.setRequestHeader('Accept-Language', 'en-001'); } catch(e) {}
+        try { xhr.setRequestHeader('Time-Zone', 'Asia/Shanghai'); } catch(e) {}
+
+        xhr.onload = function() {
+          var result;
+          try {
+            result = JSON.parse(xhr.responseText);
+          } catch(e) {
+            result = { raw: xhr.responseText.substring(0, 2000) };
+          }
+          resolve({ status: xhr.status, data: result });
+        };
+
+        xhr.onerror = function() {
+          resolve({ status: 0, data: { error: 'XHR network error' } });
+        };
+
+        xhr.ontimeout = function() {
+          resolve({ status: 0, data: { error: 'XHR timeout' } });
+        };
+
+        xhr.timeout = 25000;
+
+        if (method === 'POST' && body) {
+          xhr.send(JSON.stringify(body));
+        } else {
+          xhr.send();
+        }
+      });
+    },
+    args: [method, path, body || null]
+  });
+
+  if (!results || !results[0]) {
+    throw new Error('No result returned from page context');
+  }
+
+  return results[0].result;
 }
 
 // Check if content script is alive on a tab by sending a lightweight PING

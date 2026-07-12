@@ -277,13 +277,24 @@ async function getPageState() {
   const settingSelect = document.querySelector('.setting-select');
   const genBtn = document.querySelector('button.generic-button.critical');
 
+  // Check for sign-in button (use text search, not invalid :has-text selector)
+  let needsSignIn = false;
+  const allButtons = document.querySelectorAll('button');
+  for (const btn of allButtons) {
+    if (btn.textContent.trim() === 'Sign In') {
+      needsSignIn = true;
+      break;
+    }
+  }
+
   return {
     url: location.href,
+    title: document.title,
     model: modelSelect ? modelSelect.textContent.trim().substring(0, 50) : null,
     prompt: promptEditor ? promptEditor.textContent.trim().substring(0, 200) : null,
     settings: settingSelect ? settingSelect.textContent.trim() : null,
     generateEnabled: genBtn ? !genBtn.disabled : false,
-    needsSignIn: !!document.querySelector('button:has-text("Sign In")'),
+    needsSignIn: needsSignIn,
   };
 }
 
