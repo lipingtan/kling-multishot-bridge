@@ -104,10 +104,12 @@ async function handleCommand(message) {
       return { success: true, data: { status: 'ok', time: Date.now() } };
 
     case 'api_call': {
-      // Forward API call to content script
       const tab = await getKlingTab();
       if (!tab) {
         return { success: false, error: 'No kling.ai tab found. Please open https://kling.ai and log in.' };
+      }
+      if (!(await ensureContentScript(tab.id))) {
+        return { success: false, error: 'Content script could not be loaded. Please refresh the kling.ai tab (F5).' };
       }
 
       try {
@@ -117,14 +119,17 @@ async function handleCommand(message) {
         });
         return response;
       } catch (e) {
-        return { success: false, error: 'Content script not responding: ' + e.message };
+        return { success: false, error: 'Content script error: ' + e.message + '. Try refreshing the kling.ai tab.' };
       }
     }
 
     case 'ui_action': {
       const tab = await getKlingTab();
       if (!tab) {
-        return { success: false, error: 'No kling.ai tab found' };
+        return { success: false, error: 'No kling.ai tab found. Please open https://kling.ai.' };
+      }
+      if (!(await ensureContentScript(tab.id))) {
+        return { success: false, error: 'Content script could not be loaded. Please refresh the kling.ai tab (F5).' };
       }
 
       try {
@@ -134,13 +139,16 @@ async function handleCommand(message) {
         });
         return response;
       } catch (e) {
-        return { success: false, error: 'UI action failed: ' + e.message };
+        return { success: false, error: 'UI action failed: ' + e.message + '. Try refreshing the kling.ai tab.' };
       }
     }
 
     case 'get_state': {
       const tab = await getKlingTab();
-      if (!tab) return { success: false, error: 'No kling.ai tab found' };
+      if (!tab) return { success: false, error: 'No kling.ai tab found. Please open https://kling.ai.' };
+      if (!(await ensureContentScript(tab.id))) {
+        return { success: false, error: 'Content script could not be loaded. Please refresh the kling.ai tab (F5).' };
+      }
 
       try {
         const response = await chrome.tabs.sendMessage(tab.id, {
@@ -149,7 +157,7 @@ async function handleCommand(message) {
         });
         return response;
       } catch (e) {
-        return { success: false, error: e.message };
+        return { success: false, error: e.message + '. Try refreshing the kling.ai tab.' };
       }
     }
 
@@ -165,6 +173,34 @@ async function handleCommand(message) {
 async function getKlingTab() {
   const tabs = await chrome.tabs.query({ url: 'https://kling.ai/*' });
   return tabs.length > 0 ? tabs[0] : null;
+}
+
+// Check if content script is alive on a tab by sending a lightweight PING
+async function isContentScriptAlive(tabId) {
+  try {
+    await chrome.tabs.sendMessage(tabId, { type: 'PING' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Try to programmatically inject content script if it's missing
+async function ensureContentScript(tabId) {
+  if (await isContentScriptAlive(tabId)) return true;
+  console.log('[Kling Bridge BG] Content script not found, injecting...');
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['content.js']
+    });
+    // Give it a moment to initialize
+    await new Promise(r => setTimeout(r, 500));
+    return await isContentScriptAlive(tabId);
+  } catch (e) {
+    console.error('[Kling Bridge BG] Failed to inject content script:', e);
+    return false;
+  }
 }
 
 function updateBadge(status) {
