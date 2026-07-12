@@ -162,6 +162,9 @@ function injectScript(code) {
  */
 async function executeUIAction(action) {
   switch (action.action) {
+    case 'diagnose':
+      return diagnosePage();
+
     case 'click_multishot':
       return clickMultiShot(action.custom || false);
 
@@ -386,6 +389,101 @@ async function waitForResult(taskId, maxWait) {
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+// ============================================================
+// Diagnostics: dump page DOM structure for selector debugging
+// ============================================================
+
+async function diagnosePage() {
+  const result = {
+    url: location.href,
+    title: document.title,
+    elements: {},
+    candidates: {}
+  };
+
+  // 1. Check known selectors
+  const knownSelectors = [
+    '.tiptap.ProseMirror',
+    '.tiptap',
+    '.ProseMirror',
+    'div[contenteditable="true"]',
+    'textarea',
+    '.ai-web-select-model-version',
+    '.setting-select',
+    'button.generic-button.critical',
+    '.storyboard-btn-group',
+    '.storyboard-btn-group .feature-btn',
+    '.storyboard-btn-group .feature-btn.storyboard-btn',
+  ];
+
+  for (const sel of knownSelectors) {
+    const els = document.querySelectorAll(sel);
+    result.elements[sel] = {
+      found: els.length,
+      samples: Array.from(els).slice(0, 3).map(e => ({
+        tag: e.tagName,
+        class: e.className,
+        id: e.id,
+        text: (e.textContent || '').trim().substring(0, 100),
+        placeholder: e.placeholder || null,
+        contentEditable: e.contentEditable,
+      }))
+    };
+  }
+
+  // 2. Find all contenteditable elements (prompt editor candidates)
+  result.candidates.editables = Array.from(
+    document.querySelectorAll('[contenteditable="true"], [contenteditable="plaintext-only"]')
+  ).map(e => ({
+    tag: e.tagName,
+    class: e.className,
+    parentClass: e.parentElement?.className,
+    text: (e.textContent || '').trim().substring(0, 100),
+  }));
+
+  // 3. Find all textareas
+  result.candidates.textareas = Array.from(
+    document.querySelectorAll('textarea')
+  ).map(e => ({
+    class: e.className,
+    placeholder: e.placeholder,
+    name: e.name,
+  }));
+
+  // 4. Find all buttons with text (generate, multishot candidates)
+  result.candidates.buttons = Array.from(
+    document.querySelectorAll('button')
+  ).filter(b => b.textContent.trim().length > 0 && b.textContent.trim().length < 50)
+   .map(b => ({
+     class: b.className,
+     text: b.textContent.trim(),
+     disabled: b.disabled,
+   }));
+
+  // 5. Find model selector candidates
+  result.candidates.modelSelectors = Array.from(
+    document.querySelectorAll('[class*="model"], [class*="version"], [data-model]')
+  ).slice(0, 10).map(e => ({
+    tag: e.tagName,
+    class: e.className,
+    text: (e.textContent || '').trim().substring(0, 80),
+  }));
+
+  // 6. Find generate button candidates
+  result.candidates.generateButtons = Array.from(
+    document.querySelectorAll('button')
+  ).filter(b => {
+    const t = b.textContent.trim().toLowerCase();
+    return t.includes('generate') || t.includes('创建') || t.includes('creat');
+  }).map(b => ({
+    class: b.className,
+    text: b.textContent.trim(),
+    disabled: b.disabled,
+  }));
+
+  return result;
 }
 
 // ============================================================
