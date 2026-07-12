@@ -17,13 +17,6 @@
 // ============================================================
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.type === 'EXECUTE_API') {
-    executePageAPI(message.payload)
-      .then(result => sendResponse({ success: true, data: result }))
-      .catch(err => sendResponse({ success: false, error: err.message }));
-    return true; // async response
-  }
-
   if (message.type === 'PING') {
     sendResponse({ success: true, data: { url: location.href, title: document.title } });
     return false;
@@ -36,112 +29,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 });
-
-// ============================================================
-// API Execution: inject into page's MAIN world
-// ============================================================
-
-/**
- * Execute an API call inside the page context.
- * We inject a <script> that creates an XHR request.
- * Kling's axios interceptors will automatically sign it.
- *
- * @param {Object} payload - { method, path, body }
- * @returns {Promise<Object>} - { status, data }
- */
-async function executePageAPI(payload) {
-  return new Promise((resolve, reject) => {
-    // Create a unique callback ID
-    const callbackId = 'kling_bridge_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
-
-    // Set up listener for the response
-    const handler = (event) => {
-      if (event.detail && event.detail.callbackId === callbackId) {
-        window.removeEventListener('kling-bridge-response', handler);
-        if (event.detail.error) {
-          reject(new Error(event.detail.error));
-        } else {
-          resolve(event.detail.result);
-        }
-      }
-    };
-    window.addEventListener('kling-bridge-response', handler);
-
-    // Inject the API call code into the page
-    const code = `
-      (function() {
-        var callbackId = ${JSON.stringify(callbackId)};
-        var method = ${JSON.stringify(payload.method)};
-        var path = ${JSON.stringify(payload.path)};
-        var body = ${JSON.stringify(payload.body || null)};
-
-        var xhr = new XMLHttpRequest();
-        xhr.open(method, path);
-
-        // Set headers that Kling's interceptor expects
-        xhr.setRequestHeader('Accept', 'application/json, text/plain, */*');
-        if (method === 'POST' && body) {
-          xhr.setRequestHeader('Content-Type', 'application/json');
-        }
-
-        // Get kwpsec signing data (kww header)
-        if (window.kwpsec && window.kwpsec.getData) {
-          try {
-            xhr.setRequestHeader('kww', window.kwpsec.getData());
-          } catch(e) {}
-        }
-
-        // Set additional headers to match Kling's pattern
-        xhr.setRequestHeader('Accept-Language', 'en-001');
-        try { xhr.setRequestHeader('Time-Zone', 'Asia/Shanghai'); } catch(e) {}
-
-        xhr.onload = function() {
-          var result;
-          try {
-            result = JSON.parse(xhr.responseText);
-          } catch(e) {
-            result = { raw: xhr.responseText.substring(0, 2000) };
-          }
-          window.dispatchEvent(new CustomEvent('kling-bridge-response', {
-            detail: { callbackId: callbackId, result: { status: xhr.status, data: result } }
-          }));
-        };
-
-        xhr.onerror = function() {
-          window.dispatchEvent(new CustomEvent('kling-bridge-response', {
-            detail: { callbackId: callbackId, error: 'XHR network error' }
-          }));
-        };
-
-        if (method === 'POST' && body) {
-          xhr.send(JSON.stringify(body));
-        } else {
-          xhr.send();
-        }
-      })();
-    `;
-
-    injectScript(code);
-
-    // Timeout after 30 seconds
-    setTimeout(() => {
-      window.removeEventListener('kling-bridge-response', handler);
-      reject(new Error('API call timed out (30s)'));
-    }, 30000);
-  });
-}
-
-/**
- * Inject code into the page's MAIN world (page context, not isolated content script world).
- * This is critical: only in the page context can we access Kling's window.kwpsec
- * and have XHR requests automatically signed by Kling's interceptors.
- */
-function injectScript(code) {
-  const script = document.createElement('script');
-  script.textContent = code;
-  (document.head || document.documentElement).appendChild(script);
-  script.remove();
-}
 
 // ============================================================
 // UI Actions: simulate user interactions
@@ -346,16 +233,24 @@ async function setSettings(settings) {
 }
 
 async function waitForResult(taskId, maxWait) {
+  // Task status is now checked via background.js API call (MAIN world).
+  // Content script just polls by sending messages to background.
   const startTime = Date.now();
 
   while (Date.now() - startTime < maxWait * 1000) {
     try {
-      const result = await executePageAPI({
-        method: 'GET',
-        path: `/api/task/status?taskId=${taskId}`
+      const result = await chrome.runtime.sendMessage({
+        type: 'EXECUTE_API',
+        payload: {
+          method: 'GET',
+          path: `/api/task/status?taskId=${taskId}`
+        }
       });
 
-      if (result.data && result.data.data) {
+      if (!result || !result.success) continue;
+
+      const respData = result.data;
+      if (respData && respData.data) {
         const task = result.data.data.task || result.data.data;
         const status = task.status;
 

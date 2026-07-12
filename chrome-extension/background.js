@@ -331,6 +331,23 @@ function updateBadge(status) {
 // Lifecycle
 // ============================================================
 
+// Handle messages from content script (e.g. waitForResult polling)
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.type === 'EXECUTE_API') {
+    const tab = sender.tab;
+    const tabId = tab ? tab.id : null;
+    if (!tabId) {
+      sendResponse({ success: false, error: 'No tab context' });
+      return false;
+    }
+    executeAPIInMainWorld(tabId, message.payload)
+      .then(result => sendResponse({ success: true, data: result }))
+      .catch(err => sendResponse({ success: false, error: err.message }));
+    return true; // async response
+  }
+  return false;
+});
+
 chrome.runtime.onInstalled.addListener(() => {
   console.log('[Kling Bridge BG] Extension installed');
   connectWebSocket();
