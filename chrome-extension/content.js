@@ -403,7 +403,14 @@ async function diagnosePage() {
     candidates: {}
   };
 
-  // 1. Check known selectors
+  // 1. Check if we're on the editor page
+  const isEditor = location.pathname.includes('video-generator') ||
+                   location.pathname.includes('video') ||
+                   !!document.querySelector('.tiptap, .ProseMirror, [contenteditable]');
+
+  result.isEditorPage = isEditor;
+
+  // 2. Known selectors (only relevant on editor page)
   const knownSelectors = [
     '.tiptap.ProseMirror',
     '.tiptap',
@@ -433,7 +440,7 @@ async function diagnosePage() {
     };
   }
 
-  // 2. Find all contenteditable elements (prompt editor candidates)
+  // 3. Candidates
   result.candidates.editables = Array.from(
     document.querySelectorAll('[contenteditable="true"], [contenteditable="plaintext-only"]')
   ).map(e => ({
@@ -443,7 +450,6 @@ async function diagnosePage() {
     text: (e.textContent || '').trim().substring(0, 100),
   }));
 
-  // 3. Find all textareas
   result.candidates.textareas = Array.from(
     document.querySelectorAll('textarea')
   ).map(e => ({
@@ -452,7 +458,6 @@ async function diagnosePage() {
     name: e.name,
   }));
 
-  // 4. Find all buttons with text (generate, multishot candidates)
   result.candidates.buttons = Array.from(
     document.querySelectorAll('button')
   ).filter(b => b.textContent.trim().length > 0 && b.textContent.trim().length < 50)
@@ -462,7 +467,6 @@ async function diagnosePage() {
      disabled: b.disabled,
    }));
 
-  // 5. Find model selector candidates
   result.candidates.modelSelectors = Array.from(
     document.querySelectorAll('[class*="model"], [class*="version"], [data-model]')
   ).slice(0, 10).map(e => ({
@@ -471,7 +475,6 @@ async function diagnosePage() {
     text: (e.textContent || '').trim().substring(0, 80),
   }));
 
-  // 6. Find generate button candidates
   result.candidates.generateButtons = Array.from(
     document.querySelectorAll('button')
   ).filter(b => {
@@ -483,7 +486,90 @@ async function diagnosePage() {
     disabled: b.disabled,
   }));
 
+  // 4. ★ Key: Probe kling.ai APIs to discover endpoints (works on ANY kling.ai page)
+  result.apiProbe = await probeKlingAPIs();
+
+  // 5. Check page globals available for signing
+  result.globals = {
+    kwpsec: typeof window.kwpsec !== 'undefined',
+    kwpsecHasGetData: window.kwpsec && typeof window.kwpsec.getData === 'function',
+    axios: typeof window.axios !== 'undefined',
+  };
+
   return result;
+}
+
+/**
+ * Probe kling.ai API endpoints to understand the video generation API.
+ * These calls run in the page's MAIN world context.
+ */
+async function probeKlingAPIs() {
+  const endpoints = [
+    { method: 'GET', path: '/api/user/profile_and_features', label: 'user_profile' },
+    { method: 'GET', path: '/api/task/price?model=VIDEO_3', label: 'price_video3' },
+    { method: 'GET', path: '/api/task/price?model=VIDEO_30', label: 'price_video30' },
+    { method: 'GET', path: '/api/model/list', label: 'model_list' },
+    { method: 'GET', path: '/api/task/config', label: 'task_config' },
+    { method: 'GET', path: '/api/task/list?page=1&pageSize=1', label: 'task_list' },
+    { method: 'GET', path: '/api/storyboard/config', label: 'storyboard_config' },
+    { method: 'GET', path: '/api/storyboard/modes', label: 'storyboard_modes' },
+    { method: 'GET', path: '/api/multishot/config', label: 'multishot_config' },
+  ];
+
+  const results = {};
+
+  for (const ep of endpoints) {
+    try {
+      const data = await makePageXHR(ep.method, ep.path);
+      results[ep.label] = {
+        path: ep.path,
+        status: data.status,
+        data: JSON.stringify(data.data).substring(0, 500),
+      };
+    } catch(e) {
+      results[ep.label] = { path: ep.path, error: e.message };
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Helper: make an XHR in page context with kwpsec signing.
+ */
+function makePageXHR(method, path, body) {
+  return new Promise((resolve) => {
+    var xhr = new XMLHttpRequest();
+    xhr.open(method, path, true);
+    xhr.setRequestHeader('Accept', 'application/json, text/plain, */*');
+    if (body) xhr.setRequestHeader('Content-Type', 'application/json');
+
+    if (window.kwpsec && window.kwpsec.getData) {
+      try {
+        var kww = window.kwpsec.getData();
+        if (kww) xhr.setRequestHeader('kww', kww);
+      } catch(e) {}
+    }
+    try { xhr.setRequestHeader('Accept-Language', 'en-001'); } catch(e) {}
+    try { xhr.setRequestHeader('Time-Zone', 'Asia/Shanghai'); } catch(e) {}
+
+    xhr.onload = function() {
+      var data;
+      try { data = JSON.parse(xhr.responseText); }
+      catch(e) { data = { raw: xhr.responseText.substring(0, 500) }; }
+      resolve({ status: xhr.status, data: data });
+    };
+    xhr.onerror = function() {
+      resolve({ status: 0, data: { error: 'network error' } });
+    };
+    xhr.timeout = 10000;
+    xhr.ontimeout = function() {
+      resolve({ status: 0, data: { error: 'timeout' } });
+    };
+
+    if (body) xhr.send(JSON.stringify(body));
+    else xhr.send();
+  });
 }
 
 // ============================================================
