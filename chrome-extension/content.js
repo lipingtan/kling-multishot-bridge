@@ -496,6 +496,12 @@ async function diagnosePage() {
     axios: typeof window.axios !== 'undefined',
   };
 
+  // 6. ★ Deep inspect kwpsec object
+  result.kwpsecInspect = inspectKwpsec();
+
+  // 7. ★ Capture kling.ai's own axios interceptors / request headers
+  result.headerCapture = await captureRealRequestHeaders();
+
   return result;
 }
 
@@ -535,8 +541,148 @@ async function probeKlingAPIs() {
 }
 
 /**
- * Helper: make an XHR in page context with kwpsec signing.
+ * Deep inspect window.kwpsec to understand its structure and methods.
  */
+function inspectKwpsec() {
+  const result = { exists: false };
+
+  if (typeof window.kwpsec === 'undefined') return result;
+  result.exists = true;
+
+  // List all properties and methods
+  const keys = [];
+  for (const key in window.kwpsec) {
+    keys.push(key);
+  }
+  result.keys = keys;
+
+  // Inspect each key
+  result.properties = {};
+  for (const key of keys) {
+    try {
+      const val = window.kwpsec[key];
+      const type = typeof val;
+      if (type === 'function') {
+        // Try calling getData() with different args
+        if (key === 'getData') {
+          try {
+            const data = window.kwpsec.getData();
+            result.properties[key] = { type, sample: String(data).substring(0, 200) };
+          } catch(e) {
+            result.properties[key] = { type, error: e.message };
+          }
+        } else {
+          result.properties[key] = { type, length: val.length };
+        }
+      } else if (type === 'string') {
+        result.properties[key] = { type, value: val.substring(0, 200) };
+      } else if (type === 'object' && val !== null) {
+        result.properties[key] = { type, keys: Object.keys(val).slice(0, 20) };
+      } else {
+        result.properties[key] = { type, value: String(val).substring(0, 100) };
+      }
+    } catch(e) {
+      result.properties[key] = { error: e.message };
+    }
+  }
+
+  // Also check for related globals
+  result.relatedGlobals = {};
+  const globalChecks = ['kwpsec', 'kwps', '__kwpsec', '_kwpsec', 'KwpSec', 'getKwpsec', '__SIGN__'];
+  for (const g of globalChecks) {
+    if (typeof window[g] !== 'undefined') {
+      result.relatedGlobals[g] = typeof window[g];
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Intercept kling.ai's own fetch/XHR to capture what headers they actually send.
+ * We hook fetch and XHR, trigger a real API call, then capture the headers.
+ */
+async function captureRealRequestHeaders() {
+  // Hook fetch to capture request headers
+  const captured = [];
+  const origFetch = window.fetch;
+  const origXHROpen = XMLHttpRequest.prototype.open;
+  const origXHRSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+  const origXHRSend = XMLHttpRequest.prototype.send;
+
+  window.fetch = function(...args) {
+    const [url, opts] = args;
+    if (typeof url === 'string' && url.includes('/api/')) {
+      captured.push({
+        method: opts?.method || 'GET',
+        url: url,
+        headers: opts?.headers ? Object.fromEntries(
+          opts.headers instanceof Headers ? opts.headers.entries() :
+          Array.isArray(opts.headers) ? opts.headers : Object.entries(opts.headers)
+        ) : {},
+      });
+    }
+    return origFetch.apply(this, args);
+  };
+
+  // Hook XHR to capture headers
+  const xhrHeaders = {};
+  XMLHttpRequest.prototype.open = function(method, url) {
+    this.__captureMethod = method;
+    this.__captureUrl = url;
+    this.__captureHeaders = {};
+    return origXHROpen.apply(this, arguments);
+  };
+  XMLHttpRequest.prototype.setRequestHeader = function(name, value) {
+    if (this.__captureUrl && this.__captureUrl.includes('/api/')) {
+      this.__captureHeaders[name] = value;
+    }
+    return origXHRSetHeader.apply(this, arguments);
+  };
+  XMLHttpRequest.prototype.send = function(body) {
+    if (this.__captureUrl && this.__captureUrl.includes('/api/')) {
+      captured.push({
+        method: this.__captureMethod,
+        url: this.__captureUrl,
+        headers: { ...this.__captureHeaders },
+        body: body ? String(body).substring(0, 300) : null,
+      });
+    }
+    return origXHRSend.apply(this, arguments);
+  };
+
+  // Trigger a real API call by calling the user profile endpoint via kling.ai's own axios
+  // (which has interceptors that add signing headers)
+  let usedAxios = false;
+  if (window.axios && window.axios.get) {
+    try {
+      await window.axios.get('/api/user/profile_and_features');
+      usedAxios = true;
+    } catch(e) {
+      // axios might reject but headers are still captured
+      usedAxios = true;
+    }
+  }
+
+  // Also try calling price endpoint via axios to capture task-specific headers
+  if (window.axios && window.axios.get) {
+    try {
+      await window.axios.get('/api/task/price?model=kling-v2-master');
+    } catch(e) {}
+  }
+
+  // Restore hooks
+  window.fetch = origFetch;
+  XMLHttpRequest.prototype.open = origXHROpen;
+  XMLHttpRequest.prototype.setRequestHeader = origXHRSetHeader;
+  XMLHttpRequest.prototype.send = origXHRSend;
+
+  return {
+    usedAxios,
+    capturedRequests: captured,
+    count: captured.length,
+  };
+}
 function makePageXHR(method, path, body) {
   return new Promise((resolve) => {
     var xhr = new XMLHttpRequest();
