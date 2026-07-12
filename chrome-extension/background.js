@@ -109,23 +109,16 @@ async function handleCommand(message) {
         return { success: false, error: 'No kling.ai tab found.' };
       }
       try {
+        // Must inject into MAIN world to hook the page's real XHR/fetch.
+        // ISOLATED world has separate XHR/fetch that won't catch kling.ai's requests.
         await chrome.scripting.executeScript({
           target: { tabId: tab.id },
-          files: ['capture.js'],
+          world: 'MAIN',
+          func: captureHookFn,
         });
-        return { success: true, data: { message: 'Capture mode activated. Now use kling.ai normally.' } };
+        return { success: true, data: { message: 'Capture mode activated (MAIN world).' } };
       } catch (e) {
-        // Try MAIN world injection
-        try {
-          await chrome.scripting.executeScript({
-            target: { tabId: tab.id },
-            world: 'MAIN',
-            files: ['capture.js'],
-          });
-          return { success: true, data: { message: 'Capture mode activated (MAIN world).' } };
-        } catch (e2) {
-          return { success: false, error: 'Failed to inject capture: ' + e2.message };
-        }
+        return { success: false, error: 'Failed to inject capture: ' + e.message };
       }
     }
 
@@ -221,6 +214,109 @@ async function getKlingTab() {
 // ============================================================
 // Execute API call directly in page's MAIN world (bypasses CSP)
 // ============================================================
+
+/**
+ * This function is serialized and injected into kling.ai's MAIN world.
+ * It hooks XHR and fetch to capture all /api/ requests.
+ * Must be self-contained (no external references).
+ */
+function captureHookFn() {
+  if (window.__klingCaptureActive) {
+    console.log('[CAPTURE] Already active, re-initializing...');
+    window.__klingCaptures = [];
+  }
+  window.__klingCaptureActive = true;
+  window.__klingCaptures = [];
+
+  console.log('%c[CAPTURE] 🎬 Request capture ACTIVATED (MAIN world)', 'color:#00ff00;font-weight:bold');
+  console.log('[CAPTURE] Now use kling.ai normally. All /api/ requests will be recorded.');
+
+  // Hook XMLHttpRequest
+  const origXHROpen = XMLHttpRequest.prototype.open;
+  const origXHRSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+  const origXHRSend = XMLHttpRequest.prototype.send;
+
+  XMLHttpRequest.prototype.open = function (method, url) {
+    this.__cap = { method, url, headers: {}, ts: Date.now(), type: 'xhr' };
+    return origXHROpen.apply(this, arguments);
+  };
+
+  XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+    if (this.__cap) {
+      this.__cap.headers[name] = value;
+    }
+    return origXHRSetHeader.apply(this, arguments);
+  };
+
+  XMLHttpRequest.prototype.send = function (body) {
+    if (this.__cap && this.__cap.url && this.__cap.url.includes('/api/')) {
+      const cap = this.__cap;
+      cap.body = body ? (typeof body === 'string' ? body.substring(0, 2000) : '[non-string]') : null;
+
+      const origOnReady = this.onreadystatechange;
+      const self = this;
+      this.onreadystatechange = function () {
+        if (self.readyState === 4) {
+          cap.status = self.status;
+          try {
+            cap.response = self.responseText.substring(0, 3000);
+          } catch (e) {
+            cap.response = '[unreadable]';
+          }
+          window.__klingCaptures.push(cap);
+          console.log('%c[CAPTURE] XHR ' + cap.method + ' ' + cap.url + ' → ' + cap.status, 'color:#00ff00');
+        }
+        if (origOnReady) return origOnReady.apply(self, arguments);
+      };
+    }
+    return origXHRSend.apply(this, arguments);
+  };
+
+  // Hook fetch
+  const origFetch = window.fetch;
+  window.fetch = async function (input, init) {
+    const url = typeof input === 'string' ? input : input?.url;
+    const method = init?.method || 'GET';
+
+    if (url && url.includes('/api/')) {
+      const cap = { method, url, headers: {}, body: null, ts: Date.now(), type: 'fetch' };
+
+      if (init?.headers) {
+        if (init.headers instanceof Headers) {
+          init.headers.forEach((v, k) => cap.headers[k] = v);
+        } else if (Array.isArray(init.headers)) {
+          init.headers.forEach(([k, v]) => cap.headers[k] = v);
+        } else {
+          Object.assign(cap.headers, init.headers);
+        }
+      }
+
+      if (init?.body) {
+        cap.body = typeof init.body === 'string' ? init.body.substring(0, 2000) : '[non-string]';
+      }
+
+      const response = await origFetch.apply(this, arguments);
+
+      try {
+        const clone = response.clone();
+        const text = await clone.text();
+        cap.status = response.status;
+        cap.response = text.substring(0, 3000);
+      } catch (e) {
+        cap.response = '[unreadable]';
+      }
+
+      window.__klingCaptures.push(cap);
+      console.log('%c[CAPTURE] FETCH ' + cap.method + ' ' + cap.url + ' → ' + cap.status, 'color:#00ff00');
+
+      return response;
+    }
+
+    return origFetch.apply(this, arguments);
+  };
+
+  console.log('%c[CAPTURE] ✅ Hooks installed for XHR and fetch', 'color:#00ff00');
+}
 
 async function executeAPIInMainWorld(tabId, payload) {
   const { method, path, body } = payload;
