@@ -10,19 +10,34 @@
 // ============================================================
 
 let ws = null;
-let reconnectInterval = null;
+let reconnectTimeout = null;
+let isConnecting = false;
 const WS_URL = 'ws://localhost:8765';
 
 function connectWebSocket() {
+  // Prevent overlapping connection attempts
+  if (isConnecting) {
+    console.log('[Kling Bridge BG] Already connecting, skipping...');
+    return;
+  }
+  // Close any existing connection before creating a new one
+  if (ws) {
+    try { ws.onclose = null; ws.close(); } catch(e) {}
+    ws = null;
+  }
+
+  isConnecting = true;
   console.log('[Kling Bridge BG] Connecting to', WS_URL);
 
   ws = new WebSocket(WS_URL);
 
   ws.onopen = () => {
+    isConnecting = false;
     console.log('[Kling Bridge BG] WebSocket connected');
-    if (reconnectInterval) {
-      clearInterval(reconnectInterval);
-      reconnectInterval = null;
+    // Cancel any pending reconnect
+    if (reconnectTimeout) {
+      clearTimeout(reconnectTimeout);
+      reconnectTimeout = null;
     }
     // Send hello
     ws.send(JSON.stringify({
@@ -39,32 +54,43 @@ function connectWebSocket() {
       console.log('[Kling Bridge BG] Received:', message.type);
 
       const response = await handleCommand(message);
-      ws.send(JSON.stringify({
-        type: 'response',
-        requestId: message.requestId,
-        ...response
-      }));
+      // Use the current ws reference (in case of reconnection)
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          type: 'response',
+          requestId: message.requestId,
+          ...response
+        }));
+      }
     } catch (e) {
       console.error('[Kling Bridge BG] Error:', e);
-      ws.send(JSON.stringify({
-        type: 'response',
-        requestId: message.requestId,
-        success: false,
-        error: e.message
-      }));
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          type: 'response',
+          requestId: message.requestId,
+          success: false,
+          error: e.message
+        }));
+      }
     }
   };
 
   ws.onclose = () => {
-    console.log('[Kling Bridge BG] WebSocket closed, reconnecting...');
+    isConnecting = false;
+    console.log('[Kling Bridge BG] WebSocket closed, will reconnect in 3s...');
     updateBadge('disconnected');
-    if (!reconnectInterval) {
-      reconnectInterval = setInterval(connectWebSocket, 3000);
+    // Use setTimeout (one-shot) instead of setInterval (recurring) to prevent stacking
+    if (!reconnectTimeout) {
+      reconnectTimeout = setTimeout(() => {
+        reconnectTimeout = null;
+        connectWebSocket();
+      }, 3000);
     }
   };
 
-  ws.onerror = (err) => {
-    console.error('[Kling Bridge BG] WebSocket error');
+  ws.onerror = () => {
+    isConnecting = false;
+    // onclose will fire after onerror, which handles reconnection
   };
 }
 

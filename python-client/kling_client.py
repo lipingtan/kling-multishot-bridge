@@ -106,30 +106,56 @@ class KlingBridge:
         print("   3. The extension popup shows 'Connected & Running'")
         return False
 
-    def _send_command(self, command: dict, timeout: int = 60) -> dict:
-        """Send a command to the extension and wait for response."""
-        if not self.connection:
-            raise RuntimeError("Chrome extension not connected. Call wait_for_extension() first.")
+    def _send_command(self, command: dict, timeout: int = 60, retries: int = 3) -> dict:
+        """Send a command to the extension and wait for response.
 
-        request_id = str(uuid.uuid4())
-        command["requestId"] = request_id
+        Handles connection drops by retrying if the connection is lost
+        mid-command (extension will reconnect automatically).
+        """
+        last_error = None
+        for attempt in range(retries):
+            # Wait for a live connection (handles reconnection gap)
+            waited = 0
+            while not self.connection and waited < 10:
+                time.sleep(0.3)
+                waited += 0.3
 
-        event = threading.Event()
-        with self._lock:
-            self.pending_requests[request_id] = event
+            if not self.connection:
+                last_error = RuntimeError("Chrome extension not connected.")
+                continue
 
-        self.connection.send(json.dumps(command))
+            request_id = str(uuid.uuid4())
+            command["requestId"] = request_id
 
-        if not event.wait(timeout=timeout):
+            event = threading.Event()
             with self._lock:
+                self.pending_requests[request_id] = event
+
+            try:
+                self.connection.send(json.dumps(command))
+            except Exception as e:
+                with self._lock:
+                    self.pending_requests.pop(request_id, None)
+                last_error = e
+                # Connection likely dead, wait for reconnection
+                time.sleep(1)
+                continue
+
+            if not event.wait(timeout=timeout):
+                with self._lock:
+                    self.pending_requests.pop(request_id, None)
+                last_error = TimeoutError(f"Command timed out ({timeout}s): {command.get('type')}")
+                # Connection might have dropped; retry after brief wait
+                time.sleep(1)
+                continue
+
+            with self._lock:
+                response = self.responses.pop(request_id, {})
                 self.pending_requests.pop(request_id, None)
-            raise TimeoutError(f"Command timed out ({timeout}s): {command.get('type')}")
 
-        with self._lock:
-            response = self.responses.pop(request_id, {})
-            self.pending_requests.pop(request_id, None)
+            return response
 
-        return response
+        raise last_error or RuntimeError("Failed to send command after retries")
 
     # ============================================================
     # High-level API
